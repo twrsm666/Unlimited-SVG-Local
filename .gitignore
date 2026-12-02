@@ -1,0 +1,22 @@
+# 编译产物与缓存
+fastpath/cache/
+*.onnx
+*.engine
+*.plan
+*.partial.svg
+
+# 模型权重
+model/
+dist/
+.venv/
+
+# 运行输出
+out/
+*.log
+*.part*
+
+# Python
+__pycache__/
+*.pyc
+build/
+*.spec
