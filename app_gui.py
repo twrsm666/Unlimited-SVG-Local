@@ -1,8 +1,10 @@
 """Unlimited SVG 本地版：图形界面（双击 exe 即用）。"""
 
 import ctypes
+import io
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -11,11 +13,23 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+from PIL import Image, ImageOps, ImageTk
+
 from svg_engine import SvgEngine, app_root
 import fastpath  # noqa: F401  供 PyInstaller 静态分析收集
 
+try:
+    import resvg_py
+except ImportError:  # 缺少渲染组件时降级为文字提示
+    resvg_py = None
+
 LOG_FILE = app_root() / "runtime.log"
 SUPPORTED = ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif", "*.tif", "*.tiff")
+
+THUMB = 44
+PREVIEW_W = 360
+PREVIEW_H = 158
+SVG_H = 178
 
 
 def _ensure_streams():
@@ -36,36 +50,47 @@ def _enable_dpi():
         pass
 
 
+def _human_size(size):
+    return f"{size / 1024:.1f} KB" if size < 1024 * 1024 else f"{size / 2**20:.2f} MB"
+
+
 class App(tk.Tk):
     BG = "#f4f6fb"
     CARD = "#ffffff"
     ACCENT = "#1f6feb"
     TEXT = "#1b2333"
     MUTED = "#6b7688"
+    STAGE = "#eef2f9"
 
     def __init__(self):
         super().__init__()
         self.title("Unlimited SVG 本地版")
         self.configure(bg=self.BG)
-        scale = self.winfo_fpixels("1i") / 96.0
-        width = min(int(1040 * scale), self.winfo_screenwidth() - 80)
-        height = min(int(820 * scale), self.winfo_screenheight() - 120)
-        self.geometry(f"{width}x{height}")
-        self.minsize(int(900 * scale), int(640 * scale))
 
         self.queue = queue.Queue()
         self.load_lock = threading.Lock()
         self.engine = SvgEngine(log=lambda msg: self.queue.put(("log", msg)))
         self.rows = {}
+        self.thumbs = {}
         self.counter = 0
         self.busy = False
         self.out_dir = app_root() / "out"
 
         self._build_style()
         self._build_ui()
+        self._fit_window()
         self._set_icon()
         self.after(80, self._drain)
         self.after(150, self._load_model_async)
+
+    def _fit_window(self):
+        """固定窗口尺寸（Tk 逻辑像素，实际显示会按系统缩放放大）。"""
+        width = min(910, int((self.winfo_screenwidth() - 40) / 1.5))
+        height = min(700, int((self.winfo_screenheight() - 80) / 1.5))
+        x = max((self.winfo_screenwidth() - int(width * 1.5)) // 2, 0)
+        y = max((self.winfo_screenheight() - int(height * 1.5)) // 3, 0)
+        self.geometry(f"{width}x{height}+{x}+{y}")
+        self.minsize(width, height)
 
     def _set_icon(self):
         base = Path(getattr(sys, "_MEIPASS", app_root()))
@@ -84,7 +109,8 @@ class App(tk.Tk):
                         font=("Microsoft YaHei UI", 10))
         style.configure("Card.TFrame", background=self.CARD)
         style.configure("Card.TLabel", background=self.CARD, foreground=self.TEXT)
-        style.configure("Muted.TLabel", background=self.CARD, foreground=self.MUTED, font=("Microsoft YaHei UI", 9))
+        style.configure("Muted.TLabel", background=self.CARD, foreground=self.MUTED,
+                        font=("Microsoft YaHei UI", 9))
         style.configure("Title.TLabel", background=self.BG, foreground=self.TEXT,
                         font=("Microsoft YaHei UI", 18, "bold"))
         style.configure("Accent.TButton", background=self.ACCENT, foreground="#ffffff",
@@ -92,8 +118,8 @@ class App(tk.Tk):
         style.map("Accent.TButton",
                   background=[("active", "#1558b0"), ("disabled", "#a9c2ea")])
         style.configure("TButton", padding=(11, 6))
-        style.configure("Treeview", rowheight=27, background=self.CARD, fieldbackground=self.CARD,
-                        borderwidth=0, font=("Microsoft YaHei UI", 10))
+        style.configure("Treeview", rowheight=THUMB + 8, background=self.CARD,
+                        fieldbackground=self.CARD, borderwidth=0, font=("Microsoft YaHei UI", 9))
         style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9, "bold"),
                         background="#e9eefa", foreground=self.MUTED)
         style.configure("TCombobox", padding=4)
@@ -104,7 +130,7 @@ class App(tk.Tk):
         self.rowconfigure(1, weight=1)
 
         header = ttk.Frame(self)
-        header.grid(row=0, column=0, sticky="ew", padx=22, pady=(18, 10))
+        header.grid(row=0, column=0, sticky="ew", padx=22, pady=(16, 10))
         header.columnconfigure(0, weight=1)
         ttk.Label(header, text="Unlimited SVG", style="Title.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(header, text="把图片重绘成可编辑的矢量图（本地离线运行）",
@@ -115,30 +141,51 @@ class App(tk.Tk):
 
         body = ttk.Frame(self)
         body.grid(row=1, column=0, sticky="nsew", padx=22, pady=0)
-        body.columnconfigure(0, weight=1)
+        body.columnconfigure(0, weight=0, minsize=440)
+        body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
 
-        self._build_files_card(body)
-        self._build_params_card(body)
-        self._build_log_card()
+        left = ttk.Frame(body, width=452)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        left.grid_propagate(False)
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(0, weight=1)
+
+        right = ttk.Frame(body)
+        right.grid(row=0, column=1, sticky="nsew")
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(0, weight=1)
+
+        self._build_files_card(left)
+        self._build_params_card(left)
+        self._build_preview_card(right)
+        self._build_log_card(right)
 
     def _card(self, parent, title):
-        frame = ttk.Frame(parent, style="Card.TFrame", padding=16)
+        frame = ttk.Frame(parent, style="Card.TFrame", padding=14)
         ttk.Label(frame, text=title, style="Card.TLabel",
                   font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w", pady=(0, 10))
-        return frame
+        body = ttk.Frame(frame, style="Card.TFrame")
+        body.pack(fill="both", expand=True)
+        return frame, body
 
     def _build_files_card(self, parent):
-        card = self._card(parent, "待转换图片")
-        card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        inner = ttk.Frame(card, style="Card.TFrame")
-        inner.pack(fill="both", expand=True)
+        card, inner = self._card(parent, "待转换图片")
+        card.grid(row=0, column=0, sticky="nsew")
 
-        self.tree = ttk.Treeview(inner, columns=("name", "status"), show="headings", selectmode="extended")
+        columns = ("name", "size", "weight", "status")
+        self.tree = ttk.Treeview(inner, columns=columns, show="tree headings",
+                                 selectmode="extended", height=5)
+        self.tree.heading("#0", text="预览")
         self.tree.heading("name", text="文件")
+        self.tree.heading("size", text="尺寸")
+        self.tree.heading("weight", text="大小")
         self.tree.heading("status", text="状态")
-        self.tree.column("name", width=430, anchor="w")
-        self.tree.column("status", width=150, anchor="center")
+        self.tree.column("#0", width=THUMB + 8, minwidth=THUMB + 8, stretch=False, anchor="center")
+        self.tree.column("name", width=110, anchor="w")
+        self.tree.column("size", width=70, anchor="center", stretch=False)
+        self.tree.column("weight", width=54, anchor="e", stretch=False)
+        self.tree.column("status", width=70, anchor="center")
         scroll = ttk.Scrollbar(inner, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
@@ -146,80 +193,187 @@ class App(tk.Tk):
         inner.rowconfigure(0, weight=1)
         inner.columnconfigure(0, weight=1)
         self.tree.bind("<Double-1>", self._open_row_svg)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
         buttons = ttk.Frame(card, style="Card.TFrame")
         buttons.pack(fill="x", pady=(12, 0))
-        ttk.Button(buttons, text="添加图片", command=self._add_files).pack(side="left")
-        ttk.Button(buttons, text="移除选中", command=self._remove_selected).pack(side="left", padx=8)
-        ttk.Button(buttons, text="清空列表", command=self._clear_rows).pack(side="left")
-        ttk.Label(card, text="提示：转换完成后双击列表行即可打开生成的 SVG",
+        for index, (text, command) in enumerate((
+            ("添加图片", self._add_files),
+            ("移除选中", self._remove_selected),
+            ("清空列表", self._clear_rows),
+        )):
+            buttons.columnconfigure(index, weight=1)
+            ttk.Button(buttons, text=text, command=command).grid(
+                row=0, column=index, sticky="ew", padx=(0 if index == 0 else 6, 0))
+        ttk.Label(card, text="单击查看预览，双击打开生成的 SVG",
                   style="Muted.TLabel").pack(anchor="w", pady=(10, 0))
 
+    def _build_preview_card(self, parent):
+        card, body = self._card(parent, "预览")
+        card.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(1, weight=1)
+        body.rowconfigure(4, weight=1)
+
+        ttk.Label(body, text="原始图片", style="Card.TLabel",
+                  font=("Microsoft YaHei UI", 10, "bold")).grid(row=0, column=0, sticky="w")
+        self.image_canvas = tk.Canvas(body, width=PREVIEW_W, height=PREVIEW_H,
+                                      bg=self.STAGE, highlightthickness=0)
+        self.image_canvas.grid(row=1, column=0, sticky="nsew", pady=(4, 2))
+        self.image_info = ttk.Label(body, text="选中左侧图片后显示", style="Muted.TLabel")
+        self.image_info.grid(row=2, column=0, sticky="w", pady=(0, 8))
+
+        ttk.Label(body, text="SVG 结果", style="Card.TLabel",
+                  font=("Microsoft YaHei UI", 10, "bold")).grid(row=3, column=0, sticky="w")
+        self.svg_canvas = tk.Canvas(body, width=PREVIEW_W, height=SVG_H,
+                                    bg=self.STAGE, highlightthickness=0)
+        self.svg_canvas.grid(row=4, column=0, sticky="nsew", pady=(4, 2))
+        self.svg_info = ttk.Label(body, text="转换完成后显示", style="Muted.TLabel")
+        self.svg_info.grid(row=5, column=0, sticky="w")
+
     def _build_params_card(self, parent):
-        card = self._card(parent, "转换参数")
-        card.grid(row=0, column=1, sticky="nsew")
-        form = ttk.Frame(card, style="Card.TFrame")
-        form.pack(fill="both", expand=True)
+        card, form = self._card(parent, "转换参数")
+        card.grid(row=1, column=0, sticky="ew", pady=(12, 0))
         form.columnconfigure(1, weight=1)
+        form.columnconfigure(3, weight=1)
 
-        ttk.Label(form, text="采样温度", style="Card.TLabel").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(form, text="采样温度", style="Card.TLabel").grid(row=0, column=0, sticky="w")
         self.temp_var = tk.DoubleVar(value=0.0)
-        self.temp_label = ttk.Label(form, text="0.0", style="Card.TLabel", width=4)
-        self.temp_label.grid(row=1, column=1, sticky="e")
-        scale = ttk.Scale(form, from_=0.0, to=1.0, variable=self.temp_var,
-                          command=lambda v: self.temp_label.configure(text=f"{float(v):.2f}"))
-        scale.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(2, 0))
-        ttk.Label(form, text="图表用 0；二次元插画推荐 0.5–0.6",
-                  style="Muted.TLabel").grid(row=3, column=0, columnspan=2, sticky="w")
+        slider = ttk.Frame(form, style="Card.TFrame")
+        slider.grid(row=0, column=1, sticky="ew", padx=(6, 4))
+        slider.columnconfigure(0, weight=1)
+        ttk.Scale(slider, from_=0.0, to=1.0, variable=self.temp_var,
+                  command=lambda v: self.temp_label.configure(text=f"{float(v):.2f}")).grid(
+            row=0, column=0, sticky="ew")
+        self.temp_label = ttk.Label(slider, text="0.00", style="Card.TLabel", width=4)
+        self.temp_label.grid(row=0, column=1, sticky="e")
 
-        ttk.Label(form, text="处理尺寸", style="Card.TLabel").grid(row=4, column=0, sticky="w", pady=(16, 4))
+        ttk.Label(form, text="处理尺寸", style="Card.TLabel").grid(row=0, column=2, sticky="w", padx=(12, 0))
         self.size_var = tk.StringVar(value="2048（细节优先）")
-        ttk.Combobox(form, textvariable=self.size_var, state="readonly",
-                     values=["2048（细节优先）", "1024（省显存）"]).grid(row=4, column=1, sticky="ew", pady=(16, 4))
+        ttk.Combobox(form, textvariable=self.size_var, state="readonly", width=17,
+                     values=["2048（细节优先）", "1024（省显存）"]).grid(row=0, column=3, sticky="ew", padx=(6, 0))
 
-        ttk.Label(form, text="画面适配", style="Card.TLabel").grid(row=5, column=0, sticky="w", pady=(8, 4))
-        self.fit_var = tk.StringVar(value="完整保留（补灰边）")
-        ttk.Combobox(form, textvariable=self.fit_var, state="readonly",
-                     values=["完整保留（补灰边）", "居中裁方（会裁掉边缘）"],
-                     width=22).grid(row=5, column=1, sticky="ew", pady=(8, 4))
-
-        ttk.Label(form, text="最大长度", style="Card.TLabel").grid(row=6, column=0, sticky="w", pady=(8, 4))
+        ttk.Label(form, text="最大长度", style="Card.TLabel").grid(row=1, column=0, sticky="w", pady=(10, 0))
         self.tokens_var = tk.IntVar(value=30000)
         ttk.Spinbox(form, from_=500, to=30000, increment=1000, textvariable=self.tokens_var,
-                    width=10).grid(row=6, column=1, sticky="ew", pady=(8, 4))
+                    width=9).grid(row=1, column=1, sticky="ew", padx=(6, 4), pady=(10, 0))
 
-        ttk.Label(form, text="输出目录", style="Card.TLabel").grid(row=7, column=0, sticky="w", pady=(8, 4))
-        ttk.Label(form, text="程序目录下的 out 文件夹", style="Muted.TLabel").grid(
-            row=7, column=1, sticky="w", pady=(8, 4))
+        ttk.Label(form, text="画面适配", style="Card.TLabel").grid(row=1, column=2, sticky="w", padx=(12, 0), pady=(10, 0))
+        self.fit_var = tk.StringVar(value="完整保留（补灰边）")
+        ttk.Combobox(form, textvariable=self.fit_var, state="readonly", width=17,
+                     values=["完整保留（补灰边）", "居中裁方（会裁掉边缘）"]).grid(
+            row=1, column=3, sticky="ew", padx=(6, 0), pady=(10, 0))
 
-        ttk.Label(form, text="加速模式", style="Card.TLabel").grid(row=8, column=0, sticky="w", pady=(8, 4))
         self.graph_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(form, text="极速模式（CUDA Graph，约 5 倍）", variable=self.graph_var).grid(
-            row=8, column=1, sticky="w", pady=(8, 4))
+        ttk.Checkbutton(form, text="极速模式（CUDA Graph，实测约 2.5–5 倍）", variable=self.graph_var).grid(
+            row=2, column=0, columnspan=4, sticky="w", pady=(10, 0))
 
         self.start_btn = ttk.Button(form, text="开始转换", style="Accent.TButton", command=self._start)
-        self.start_btn.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(22, 8))
+        self.start_btn.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(12, 0), padx=(0, 6))
         ttk.Button(form, text="打开输出目录", command=self._open_out).grid(
-            row=10, column=0, columnspan=2, sticky="ew")
+            row=3, column=2, columnspan=2, sticky="ew", pady=(12, 0), padx=(6, 0))
 
-        ttk.Label(form, text="完整保留可恢复原图比例；居中裁方会丢弃边缘。极速模式实测峰值约 12.8 GB。",
-                  style="Muted.TLabel", wraplength=250).grid(
-            row=11, column=0, columnspan=2, sticky="w", pady=(18, 0))
-
-    def _build_log_card(self):
-        card = ttk.Frame(self, style="Card.TFrame", padding=(16, 12))
-        card.grid(row=2, column=0, sticky="ew", padx=22, pady=(12, 18))
+    def _build_log_card(self, parent):
+        card = ttk.Frame(parent, style="Card.TFrame", padding=(14, 10))
+        card.grid(row=1, column=0, sticky="ew", pady=(12, 0))
         ttk.Label(card, text="运行日志", style="Card.TLabel",
                   font=("Microsoft YaHei UI", 9, "bold")).pack(anchor="w")
         wrap = ttk.Frame(card, style="Card.TFrame")
         wrap.pack(fill="both", expand=True, pady=(6, 0))
-        self.log_text = tk.Text(wrap, height=5, relief="flat", bg="#0f1626", fg="#cfe1ff",
+        self.log_text = tk.Text(wrap, height=3, relief="flat", bg="#0f1626", fg="#cfe1ff",
                                 insertbackground="#cfe1ff", font=("Consolas", 9),
                                 wrap="word", state="disabled", padx=10, pady=8)
         scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=scroll.set)
         self.log_text.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+
+    # ---------- 预览 ----------
+    def _make_thumb(self, path):
+        try:
+            with Image.open(path) as image:
+                image.draft("RGB", (THUMB * 4, THUMB * 4))
+                thumb = ImageOps.exif_transpose(image).convert("RGB")
+                thumb.thumbnail((THUMB, THUMB), Image.LANCZOS)
+                canvas = Image.new("RGB", (THUMB, THUMB), (238, 242, 249))
+                canvas.paste(thumb, ((THUMB - thumb.width) // 2, (THUMB - thumb.height) // 2))
+                return ImageTk.PhotoImage(canvas)
+        except Exception:
+            return None
+
+    def _show_image_preview(self, record):
+        path = record["path"]
+        try:
+            with Image.open(path) as image:
+                image.draft("RGB", (PREVIEW_W * 2, PREVIEW_H * 2))
+                picture = ImageOps.exif_transpose(image).convert("RGB")
+                width, height = picture.size
+                picture.thumbnail((PREVIEW_W, PREVIEW_H), Image.LANCZOS)
+                photo = ImageTk.PhotoImage(picture)
+        except Exception as exc:
+            self.image_canvas.delete("all")
+            self.image_canvas.create_text(PREVIEW_W // 2, PREVIEW_H // 2,
+                                          text=f"无法读取：{exc}", fill=self.MUTED)
+            self.image_info.configure(text="—")
+            return
+
+        self.image_canvas.delete("all")
+        self.image_canvas.create_image(PREVIEW_W // 2, PREVIEW_H // 2, image=photo)
+        self.image_canvas.image = photo
+        size = path.stat().st_size
+        self.image_info.configure(
+            text=f"{width} × {height} · {image.format or path.suffix.lstrip('.')} · {_human_size(size)}")
+
+    def _show_svg_preview(self, svg_path, result=None):
+        if resvg_py is None:
+            self.svg_info.configure(text="缺少 resvg 渲染组件，无法预览")
+            return
+        try:
+            data = resvg_py.svg_to_bytes(svg_path=str(svg_path), width=PREVIEW_W * 2)
+            picture = Image.open(io.BytesIO(bytes(data))).convert("RGBA")
+            picture.thumbnail((PREVIEW_W, SVG_H), Image.LANCZOS)
+            photo = ImageTk.PhotoImage(picture)
+        except Exception as exc:
+            self.svg_canvas.delete("all")
+            self.svg_canvas.create_text(PREVIEW_W // 2, SVG_H // 2,
+                                        text=f"预览失败：{exc}", fill=self.MUTED)
+            self.svg_info.configure(text="—")
+            return
+
+        self.svg_canvas.delete("all")
+        self.svg_canvas.create_image(PREVIEW_W // 2, SVG_H // 2, image=photo)
+        self.svg_canvas.image = photo
+        svg_size = "—"
+        try:
+            head = Path(svg_path).read_text(encoding="utf-8", errors="ignore")[:400]
+            found = re.search(r'width="([\d.]+)"\s+height="([\d.]+)"', head)
+            if found:
+                svg_size = f"{float(found.group(1)):.0f} × {float(found.group(2)):.0f}"
+        except OSError:
+            pass
+        parts = [svg_size, _human_size(Path(svg_path).stat().st_size)]
+        if result:
+            parts.append(f"{result['chars']} 字符")
+            parts.append(f"{result['seconds']:.1f}s")
+            parts.append("已截断" if result.get("truncated") else "完整")
+        self.svg_info.configure(text=" · ".join(parts))
+
+    def _clear_svg_preview(self):
+        self.svg_canvas.delete("all")
+        self.svg_canvas.create_text(PREVIEW_W // 2, SVG_H // 2,
+                                    text="转换完成后显示", fill=self.MUTED)
+        self.svg_info.configure(text="—")
+
+    def _on_select(self, _event=None):
+        iid = self.tree.focus()
+        record = self.rows.get(iid)
+        if not record:
+            return
+        self._show_image_preview(record)
+        if record.get("svg"):
+            self._show_svg_preview(Path(record["svg"]), record.get("result"))
+        else:
+            self._clear_svg_preview()
 
     # ---------- 日志与队列 ----------
     def _log(self, message):
@@ -256,6 +410,7 @@ class App(tk.Tk):
                 record = self.rows.get(iid)
                 if record:
                     record["svg"] = result["svg"]
+                    record["result"] = result
                     record["done"] = bool(result["svg"] and not result.get("truncated"))
                 if result.get("truncated"):
                     text = f"不完整 {result['seconds']:.0f}s"
@@ -274,6 +429,8 @@ class App(tk.Tk):
                     else:
                         self._log("注意：结果撞到最大长度上限被截断，SVG 只包含已生成的部分。"
                                   "请把最大长度调大；显存不足时可改处理尺寸 1024 或分块转换。")
+                if result["svg"] and self.tree.focus() == iid:
+                    self._show_svg_preview(Path(result["svg"]), result)
             elif kind == "fail":
                 iid, detail = payload
                 self._set_row_status(iid, "失败")
@@ -287,33 +444,58 @@ class App(tk.Tk):
         self.after(80, self._drain)
 
     def _set_row_status(self, iid, status):
-        if iid in self.rows:
-            self.rows[iid]["status"] = status
-            name = self.rows[iid]["path"].name
-            self.tree.item(iid, values=(name, status))
+        record = self.rows.get(iid)
+        if record:
+            record["status"] = status
+            self.tree.item(iid, values=(record["path"].name, record["dimension"],
+                                        record["weight"], status))
 
     # ---------- 操作 ----------
     def _add_files(self):
         paths = filedialog.askopenfilenames(title="选择图片", filetypes=[("图片", " ".join(SUPPORTED)), ("所有文件", "*.*")])
+        existing = {str(r["path"]) for r in self.rows.values()}
         for path in paths:
-            if path not in {str(r["path"]) for r in self.rows.values()}:
+            if path not in existing:
                 self._append_row(path)
 
     def _append_row(self, path):
+        path = Path(path)
         self.counter += 1
         iid = f"r{self.counter}"
-        self.tree.insert("", "end", iid=iid, values=(Path(path).name, "等待"))
-        self.rows[iid] = {"path": Path(path), "status": "等待", "svg": None, "done": False}
+        try:
+            with Image.open(path) as image:
+                dimension = f"{image.size[0]}×{image.size[1]}"
+        except Exception:
+            dimension = "无效图片"
+        try:
+            weight = _human_size(path.stat().st_size)
+        except OSError:
+            weight = "—"
+        thumb = self._make_thumb(path)
+        if thumb is not None:
+            self.thumbs[iid] = thumb
+        self.tree.insert("", "end", iid=iid, image=thumb, values=(path.name, dimension, weight, "等待"))
+        self.rows[iid] = {
+            "path": path, "status": "等待", "svg": None, "done": False,
+            "dimension": dimension, "weight": weight, "result": None,
+        }
+        self.tree.selection_set(iid)
+        self.tree.focus(iid)
 
     def _remove_selected(self):
         for iid in self.tree.selection():
             self.rows.pop(iid, None)
+            self.thumbs.pop(iid, None)
             self.tree.delete(iid)
 
     def _clear_rows(self):
         for iid in list(self.rows):
             self.tree.delete(iid)
         self.rows.clear()
+        self.thumbs.clear()
+        self._clear_svg_preview()
+        self.image_canvas.delete("all")
+        self.image_info.configure(text="选中左侧图片后显示")
 
     def _open_row_svg(self, event):
         iid = self.tree.focus()

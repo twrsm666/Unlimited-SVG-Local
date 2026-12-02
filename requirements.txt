@@ -11,3 +11,4 @@ easydict==1.14
 accelerate==1.16.0
 huggingface_hub==0.36.0
 requests>=2.31
+resvg-py>=0.3.0

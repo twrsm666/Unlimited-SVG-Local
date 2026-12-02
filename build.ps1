@@ -22,4 +22,5 @@ Set-Location $root
   --hidden-import fastpath.vision_patch `
   --hidden-import fastpath.model_patch `
   --hidden-import transformers.models.llama.modeling_llama `
+  --collect-all resvg_py `
   (Join-Path $root "app_gui.py")
