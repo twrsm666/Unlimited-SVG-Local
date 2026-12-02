@@ -585,7 +585,8 @@ def _selftest():
             log("tkinter ok")
             engine = SvgEngine(log=log)
             engine.load()
-            image = app_root() / "images" / "test_chart.png"
+            base = Path(getattr(sys, "_MEIPASS", app_root()))
+            image = base / "images" / "test_chart.png"
             result = engine.convert(image, app_root() / "out" / "_selftest", max_new_tokens=600)
             log(f"svg={result['svg']}")
             log(f"chars={result['chars']} seconds={result['seconds']:.1f}")
