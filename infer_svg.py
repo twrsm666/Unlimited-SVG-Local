@@ -13,6 +13,8 @@ from svg_engine import SvgEngine, app_root
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     root = app_root()
     parser = argparse.ArgumentParser(description="baidu/Unlimited-SVG 本地推理")
     parser.add_argument("images", nargs="+", help="输入图片路径")
@@ -51,5 +53,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
     main()
