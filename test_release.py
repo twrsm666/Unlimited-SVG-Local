@@ -48,6 +48,14 @@ class _Button:
         return None
 
 
+class _Tree:
+    def __init__(self, selected=()):
+        self._selected = list(selected)
+
+    def selection(self):
+        return self._selected
+
+
 class _FakeDecoder:
     instances = []
 
@@ -131,16 +139,18 @@ class EngineTests(unittest.TestCase):
 
 class GuiTests(unittest.TestCase):
     @staticmethod
-    def _app(rows):
+    def _app(rows, selected=()):
         app = App.__new__(App)
         app.busy = False
         app.rows = rows
+        app.tree = _Tree(selected)
         app.temp_var = _Value(0.0)
         app.tokens_var = _Value(30000)
         app.size_var = _Value("2048（细节优先）")
         app.fit_var = _Value("完整保留（补灰边）")
         app.graph_var = _Value(True)
         app.start_btn = _Button()
+        app._log = lambda message: None
         return app
 
     def test_start_skips_completed_rows(self):
@@ -154,8 +164,16 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(pending, [("r2", Path("pending.png"))])
         self.assertTrue(app.busy)
 
-    def test_start_with_only_completed_rows_does_not_spawn_worker(self):
-        app = self._app({"r1": {"path": Path("done.png"), "done": True}})
+    def test_start_reruns_selected_completed_row(self):
+        app = self._app({"r1": {"path": Path("done.png"), "done": True}}, selected=["r1"])
+        with patch("app_gui.threading.Thread") as thread:
+            App._start(app)
+        pending = thread.call_args.kwargs["args"][0]
+        self.assertEqual(pending, [("r1", Path("done.png"))])
+        self.assertTrue(app.busy)
+
+    def test_start_with_empty_list_shows_hint(self):
+        app = self._app({})
         with patch("app_gui.threading.Thread") as thread, patch("app_gui.messagebox.showinfo") as info:
             App._start(app)
         thread.assert_not_called()

@@ -28,7 +28,7 @@ SUPPORTED = ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif", "*.tif", "*
 
 THUMB = 44
 PREVIEW_W = 360
-PREVIEW_H = 158
+PREVIEW_H = 164
 SVG_H = 178
 
 
@@ -86,7 +86,7 @@ class App(tk.Tk):
     def _fit_window(self):
         """固定窗口尺寸（Tk 逻辑像素，实际显示会按系统缩放放大）。"""
         width = min(910, int((self.winfo_screenwidth() - 40) / 1.5))
-        height = min(700, int((self.winfo_screenheight() - 80) / 1.5))
+        height = min(815, int((self.winfo_screenheight() - 80) / 1.5))
         x = max((self.winfo_screenwidth() - int(width * 1.5)) // 2, 0)
         y = max((self.winfo_screenheight() - int(height * 1.5)) // 3, 0)
         self.geometry(f"{width}x{height}+{x}+{y}")
@@ -212,14 +212,12 @@ class App(tk.Tk):
         card, body = self._card(parent, "预览")
         card.grid(row=0, column=0, sticky="nsew")
         body.columnconfigure(0, weight=1)
-        body.rowconfigure(1, weight=1)
-        body.rowconfigure(4, weight=1)
 
         ttk.Label(body, text="原始图片", style="Card.TLabel",
                   font=("Microsoft YaHei UI", 10, "bold")).grid(row=0, column=0, sticky="w")
         self.image_canvas = tk.Canvas(body, width=PREVIEW_W, height=PREVIEW_H,
                                       bg=self.STAGE, highlightthickness=0)
-        self.image_canvas.grid(row=1, column=0, sticky="nsew", pady=(4, 2))
+        self.image_canvas.grid(row=1, column=0, pady=(4, 2))
         self.image_info = ttk.Label(body, text="选中左侧图片后显示", style="Muted.TLabel")
         self.image_info.grid(row=2, column=0, sticky="w", pady=(0, 8))
 
@@ -227,7 +225,7 @@ class App(tk.Tk):
                   font=("Microsoft YaHei UI", 10, "bold")).grid(row=3, column=0, sticky="w")
         self.svg_canvas = tk.Canvas(body, width=PREVIEW_W, height=SVG_H,
                                     bg=self.STAGE, highlightthickness=0)
-        self.svg_canvas.grid(row=4, column=0, sticky="nsew", pady=(4, 2))
+        self.svg_canvas.grid(row=4, column=0, pady=(4, 2))
         self.svg_info = ttk.Label(body, text="转换完成后显示", style="Muted.TLabel")
         self.svg_info.grid(row=5, column=0, sticky="w")
 
@@ -242,11 +240,16 @@ class App(tk.Tk):
         slider = ttk.Frame(form, style="Card.TFrame")
         slider.grid(row=0, column=1, sticky="ew", padx=(6, 4))
         slider.columnconfigure(0, weight=1)
-        ttk.Scale(slider, from_=0.0, to=1.0, variable=self.temp_var,
-                  command=lambda v: self.temp_label.configure(text=f"{float(v):.2f}")).grid(
-            row=0, column=0, sticky="ew")
-        self.temp_label = ttk.Label(slider, text="0.00", style="Card.TLabel", width=4)
-        self.temp_label.grid(row=0, column=1, sticky="e")
+        self.temp_scale = ttk.Scale(slider, from_=0.0, to=1.0, variable=self.temp_var,
+                                    command=self._on_temp_slide)
+        self.temp_scale.grid(row=0, column=0, sticky="ew")
+        self.temp_entry = ttk.Entry(slider, width=6, justify="center")
+        self.temp_entry.insert(0, "0.00")
+        self.temp_entry.grid(row=0, column=1, sticky="e", padx=(6, 0))
+        self.temp_entry.bind("<Return>", self._apply_temp_entry)
+        self.temp_entry.bind("<FocusOut>", self._apply_temp_entry)
+        self.temp_entry.bind("<Up>", lambda e: self._nudge_temp(0.01))
+        self.temp_entry.bind("<Down>", lambda e: self._nudge_temp(-0.01))
 
         ttk.Label(form, text="处理尺寸", style="Card.TLabel").grid(row=0, column=2, sticky="w", padx=(12, 0))
         self.size_var = tk.StringVar(value="2048（细节优先）")
@@ -272,6 +275,34 @@ class App(tk.Tk):
         self.start_btn.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(12, 0), padx=(0, 6))
         ttk.Button(form, text="打开输出目录", command=self._open_out).grid(
             row=3, column=2, columnspan=2, sticky="ew", pady=(12, 0), padx=(6, 0))
+
+    # ---------- 温度输入 ----------
+    def _set_temp_text(self, text):
+        self.temp_entry.delete(0, "end")
+        self.temp_entry.insert(0, text)
+
+    def _on_temp_slide(self, value):
+        self._set_temp_text(f"{float(value):.2f}")
+
+    def _apply_temp_entry(self, _event=None):
+        try:
+            value = float(self.temp_entry.get().strip())
+        except ValueError:
+            self._set_temp_text(f"{self.temp_var.get():.2f}")
+            return
+        value = min(max(value, 0.0), 1.0)
+        self.temp_var.set(value)
+        self._set_temp_text(f"{value:.2f}")
+
+    def _nudge_temp(self, delta):
+        try:
+            value = float(self.temp_entry.get().strip()) + delta
+        except ValueError:
+            value = self.temp_var.get() + delta
+        value = min(max(value, 0.0), 1.0)
+        self.temp_var.set(value)
+        self._set_temp_text(f"{value:.2f}")
+        return "break"
 
     def _build_log_card(self, parent):
         card = ttk.Frame(parent, style="Card.TFrame", padding=(14, 10))
@@ -305,20 +336,25 @@ class App(tk.Tk):
         path = record["path"]
         try:
             with Image.open(path) as image:
-                image.draft("RGB", (PREVIEW_W * 2, PREVIEW_H * 2))
+                image.draft("RGB", (PREVIEW_W * 3, PREVIEW_H * 3))
                 picture = ImageOps.exif_transpose(image).convert("RGB")
                 width, height = picture.size
-                picture.thumbnail((PREVIEW_W, PREVIEW_H), Image.LANCZOS)
+                ratio = min(PREVIEW_W / width, PREVIEW_H / height)
+                show_w = max(int(width * ratio), 1)
+                show_h = max(int(height * ratio), 1)
+                picture = picture.resize((show_w, show_h), Image.LANCZOS)
                 photo = ImageTk.PhotoImage(picture)
         except Exception as exc:
+            self.image_canvas.configure(width=PREVIEW_W, height=PREVIEW_H)
             self.image_canvas.delete("all")
             self.image_canvas.create_text(PREVIEW_W // 2, PREVIEW_H // 2,
                                           text=f"无法读取：{exc}", fill=self.MUTED)
             self.image_info.configure(text="—")
             return
 
+        self.image_canvas.configure(width=show_w, height=show_h)
         self.image_canvas.delete("all")
-        self.image_canvas.create_image(PREVIEW_W // 2, PREVIEW_H // 2, image=photo)
+        self.image_canvas.create_image(show_w // 2, show_h // 2, image=photo)
         self.image_canvas.image = photo
         size = path.stat().st_size
         self.image_info.configure(
@@ -329,19 +365,24 @@ class App(tk.Tk):
             self.svg_info.configure(text="缺少 resvg 渲染组件，无法预览")
             return
         try:
-            data = resvg_py.svg_to_bytes(svg_path=str(svg_path), width=PREVIEW_W * 2)
+            data = resvg_py.svg_to_bytes(svg_path=str(svg_path), width=PREVIEW_W * 3)
             picture = Image.open(io.BytesIO(bytes(data))).convert("RGBA")
-            picture.thumbnail((PREVIEW_W, SVG_H), Image.LANCZOS)
+            ratio = min(PREVIEW_W / picture.width, SVG_H / picture.height)
+            show_w = max(int(picture.width * ratio), 1)
+            show_h = max(int(picture.height * ratio), 1)
+            picture = picture.resize((show_w, show_h), Image.LANCZOS)
             photo = ImageTk.PhotoImage(picture)
         except Exception as exc:
+            self.svg_canvas.configure(width=PREVIEW_W, height=SVG_H)
             self.svg_canvas.delete("all")
             self.svg_canvas.create_text(PREVIEW_W // 2, SVG_H // 2,
                                         text=f"预览失败：{exc}", fill=self.MUTED)
             self.svg_info.configure(text="—")
             return
 
+        self.svg_canvas.configure(width=show_w, height=show_h)
         self.svg_canvas.delete("all")
-        self.svg_canvas.create_image(PREVIEW_W // 2, SVG_H // 2, image=photo)
+        self.svg_canvas.create_image(show_w // 2, show_h // 2, image=photo)
         self.svg_canvas.image = photo
         svg_size = "—"
         try:
@@ -533,8 +574,13 @@ class App(tk.Tk):
             return
         pending = [(iid, r["path"]) for iid, r in self.rows.items() if not r.get("done")]
         if not pending:
-            messagebox.showinfo("提示", "没有待转换图片。已完成的项目会自动跳过。")
-            return
+            selected = [iid for iid in self.tree.selection() if iid in self.rows]
+            targets = selected or list(self.rows)
+            pending = [(iid, self.rows[iid]["path"]) for iid in targets]
+            if not pending:
+                messagebox.showinfo("提示", "列表是空的，先添加图片。")
+                return
+            self._log(f"全部已完成，按当前参数重新生成 {len(pending)} 张（可改温度后再次点击）")
         self.busy = True
         self.start_btn.state(["disabled"])
         params = {

@@ -348,7 +348,11 @@ class SvgEngine:
         self.log(f"生成完成：{elapsed:.1f}s，峰值显存 {peak:.2f} GB，"
                  f"{'极速模式' if self._graph is not None else '原速'}")
 
-        txt_path = out_dir / f"{image_path.stem}.txt"
+        # 输出文件名带秒级时间戳与温度，便于同一张图反复生成不同结果
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        base = f"{image_path.stem}_{stamp}_t{float(temperature):.2f}"
+
+        txt_path = out_dir / f"{base}.txt"
         txt_path.write_text(raw, encoding="utf-8")
 
         match = re.search(r"<svg\b.*?</svg>", raw, re.DOTALL)
@@ -356,7 +360,7 @@ class SvgEngine:
         truncated = False
         if match is None:
             truncated = True
-            svg_path = self._salvage(raw, out_dir, image_path.stem, original=original, size=size)
+            svg_path = self._salvage(raw, out_dir, base, original=original, size=size)
             if svg_path:
                 if stop_reason == "eos":
                     self.log(f"模型自行结束但 SVG 未闭合，已截断保存：{svg_path.name}")
@@ -365,7 +369,7 @@ class SvgEngine:
             else:
                 self.log("输出里没有完整的 <svg> 标签，只保存了文本")
         else:
-            svg_path = out_dir / f"{image_path.stem}.svg"
+            svg_path = out_dir / f"{base}.svg"
             svg_text = match.group()
             if fit_mode == "pad":
                 svg_text = self._restore_svg_aspect(svg_text, original, size)
