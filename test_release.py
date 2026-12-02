@@ -163,6 +163,26 @@ class GuiTests(unittest.TestCase):
         self.assertFalse(app.busy)
 
 
+    def test_pad_restores_original_portrait_canvas(self):
+        raw = '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><path d="M0 0L1 1"/></svg>'
+        result = SvgEngine._restore_svg_aspect(raw, (698, 1114), 2048)
+        root = ElementTree.fromstring(result)
+        self.assertEqual(root.attrib["width"], "698")
+        self.assertEqual(root.attrib["height"], "1114")
+        box = [float(v) for v in root.attrib["viewBox"].split()]
+        self.assertAlmostEqual(box[2] / box[3], 698 / 1114, places=5)
+        self.assertGreater(box[0], 0)
+        self.assertEqual(box[1], 0)
+
+    def test_pad_keeps_square_canvas(self):
+        raw = '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"/>'
+        result = SvgEngine._restore_svg_aspect(raw, (800, 800), 2048)
+        root = ElementTree.fromstring(result)
+        self.assertEqual(root.attrib["viewBox"], "0 0 1024 1024")
+        self.assertEqual(root.attrib["width"], "800")
+        self.assertEqual(root.attrib["height"], "800")
+
+
 class CliTests(unittest.TestCase):
     def test_cli_passes_crop_fit_mode_to_engine(self):
         result = {"seconds": 1.0, "chars": 10, "vram": 0.0, "svg": Path("out.svg")}

@@ -25,7 +25,7 @@ def main():
                         help="0 = 贪心解码；二次元插画推荐 0.5-0.6；自然照片可尝试 0.5-0.8")
     parser.add_argument("--size", type=int, default=2048)
     parser.add_argument("--fit", choices=["pad", "crop"], default="pad",
-                        help="pad = 完整保留并补灰边；crop = 居中裁方，适合竖幅人像")
+                        help="pad = 完整保留并恢复原图比例；crop = 居中裁方，会永久丢弃边缘")
     parser.add_argument("--graph", action="store_true", help="启用 CUDA Graph 解码（约 5 倍）")
     parser.add_argument("--prompt", default="<image> SVG:")
     args = parser.parse_args()

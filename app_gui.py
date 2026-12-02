@@ -180,7 +180,7 @@ class App(tk.Tk):
         ttk.Label(form, text="画面适配", style="Card.TLabel").grid(row=5, column=0, sticky="w", pady=(8, 4))
         self.fit_var = tk.StringVar(value="完整保留（补灰边）")
         ttk.Combobox(form, textvariable=self.fit_var, state="readonly",
-                     values=["完整保留（补灰边）", "居中裁方（人像更饱满）"],
+                     values=["完整保留（补灰边）", "居中裁方（会裁掉边缘）"],
                      width=22).grid(row=5, column=1, sticky="ew", pady=(8, 4))
 
         ttk.Label(form, text="最大长度", style="Card.TLabel").grid(row=6, column=0, sticky="w", pady=(8, 4))
@@ -202,7 +202,7 @@ class App(tk.Tk):
         ttk.Button(form, text="打开输出目录", command=self._open_out).grid(
             row=10, column=0, columnspan=2, sticky="ew")
 
-        ttk.Label(form, text="竖图可选居中裁方；极速模式在 16GB 显卡实测峰值约 12.8 GB。",
+        ttk.Label(form, text="完整保留可恢复原图比例；居中裁方会丢弃边缘。极速模式实测峰值约 12.8 GB。",
                   style="Muted.TLabel", wraplength=250).grid(
             row=11, column=0, columnspan=2, sticky="w", pady=(18, 0))
 

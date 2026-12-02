@@ -297,6 +297,8 @@ class SvgEngine:
         fit_label = "居中裁方" if fit_mode == "crop" else "完整保留并补灰边"
         self.log(f"预处理：{image_path.name} {original[0]}×{original[1]} → {size}×{size}"
                  f"（{fit_label}，{time.time() - prep_started:.2f}s）")
+        if fit_mode == "crop":
+            self.log("注意：居中裁方会永久丢弃裁掉的边缘；完整人像请选择“完整保留”。")
 
         torch.cuda.set_device(0)
         torch.cuda.reset_peak_memory_stats()
@@ -354,7 +356,7 @@ class SvgEngine:
         truncated = False
         if match is None:
             truncated = True
-            svg_path = self._salvage(raw, out_dir, image_path.stem)
+            svg_path = self._salvage(raw, out_dir, image_path.stem, original=original, size=size)
             if svg_path:
                 if stop_reason == "eos":
                     self.log(f"模型自行结束但 SVG 未闭合，已截断保存：{svg_path.name}")
@@ -364,9 +366,13 @@ class SvgEngine:
                 self.log("输出里没有完整的 <svg> 标签，只保存了文本")
         else:
             svg_path = out_dir / f"{image_path.stem}.svg"
-            svg_path.write_text(match.group(), encoding="utf-8")
+            svg_text = match.group()
+            if fit_mode == "pad":
+                svg_text = self._restore_svg_aspect(svg_text, original, size)
+                self.log(f"输出画布：已去除补边并恢复原图比例 {original[0]}×{original[1]}")
+            svg_path.write_text(svg_text, encoding="utf-8")
             try:
-                ElementTree.fromstring(match.group())
+                ElementTree.fromstring(svg_text)
             except ElementTree.ParseError as exc:
                 self.log(f"SVG 校验告警：{exc}")
 
@@ -375,6 +381,42 @@ class SvgEngine:
             "seconds": elapsed, "vram": peak, "truncated": truncated,
             "stop_reason": stop_reason, "fit_mode": fit_mode,
         }
+
+    @staticmethod
+    def _restore_svg_aspect(svg, original, size):
+        """按 ImageOps.pad 的逆变换裁掉补边，并恢复原始像素尺寸。"""
+        try:
+            root = ElementTree.fromstring(svg)
+            values = [float(v) for v in root.attrib["viewBox"].replace(",", " ").split()]
+            if len(values) != 4 or size <= 0 or min(original) <= 0:
+                return svg
+            vb_x, vb_y, vb_w, vb_h = values
+            scale = min(size / original[0], size / original[1])
+            content_w, content_h = original[0] * scale, original[1] * scale
+            left, top = (size - content_w) / 2, (size - content_h) / 2
+            sx, sy = vb_w / size, vb_h / size
+            box = (vb_x + left * sx, vb_y + top * sy,
+                   content_w * sx, content_h * sy)
+            tag = re.search(r"<svg\b[^>]*>", svg, re.DOTALL)
+            if tag is None:
+                return svg
+            root_tag = tag.group()
+
+            def set_attr(name, value):
+                nonlocal root_tag
+                pattern = rf'(\s{name}=")[^"]*(")'
+                if re.search(pattern, root_tag):
+                    root_tag = re.sub(pattern, lambda m: m.group(1) + str(value) + m.group(2), root_tag, count=1)
+                else:
+                    root_tag = root_tag[:-1] + f' {name}="{value}">'
+
+            numbers = [f"{v:.6f}".rstrip("0").rstrip(".") for v in box]
+            set_attr("viewBox", " ".join(numbers))
+            set_attr("width", original[0])
+            set_attr("height", original[1])
+            return svg[:tag.start()] + root_tag + svg[tag.end():]
+        except (KeyError, ValueError, ElementTree.ParseError, ZeroDivisionError):
+            return svg
 
     def _write_diag(self, title, exc, extra=None):
         """把异常现场完整写入 diagnostics.log，便于直接回传分析。"""
@@ -434,7 +476,7 @@ class SvgEngine:
         return path
 
     @staticmethod
-    def _salvage(raw, out_dir, stem):
+    def _salvage(raw, out_dir, stem, original=None, size=None):
         """把被长度上限截断的输出截到最后一个完整标签，补齐闭合标签。"""
         cut = raw.rfind("/>")
         if cut < 0:
@@ -450,6 +492,8 @@ class SvgEngine:
                 stack.append(name)
         closers = "".join(f"</{t}>" for t in reversed(stack) if t != "svg")
         fixed = prefix + closers + "\n</svg>\n"
+        if original is not None and size is not None:
+            fixed = SvgEngine._restore_svg_aspect(fixed, original, size)
         try:
             ElementTree.fromstring(fixed)
         except ElementTree.ParseError:
