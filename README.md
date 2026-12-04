@@ -43,7 +43,7 @@
 
 ![Unlimited SVG Local 实际运行界面](docs/assets/app-screenshot.png)
 
-界面左侧是任务列表与参数：每行带缩略图、原始尺寸（1200×1500）与文件大小；右侧上半是原图预览，下半是转换完成后的 SVG 实时渲染结果，底部日志给出字符数、耗时与峰值显存。上面的截图来自一次真实运行（1024 尺寸、温度 0.5、5561 字符、完整闭合）。
+界面左侧是任务列表与参数：每行带缩略图、原始尺寸与文件大小，状态按颜色区分（等待 / 转换中 / 完成 / 不完整 / 失败）；右侧上半是原图预览，下半是转换完成后的 SVG 渲染结果（透明区域显示棋盘格），指标单独一行给出画布尺寸、字符数、耗时与是否完整；底部日志按内容着色。截图展示的是 `images/anime_girl.jpg` 的发布版真实转换结果（2048 尺寸、完整保留、温度 0.55、极速模式、21474 字符、完整闭合）。
 
 ## 实测性能：加速前 vs 加速后
 
@@ -242,6 +242,8 @@ $env:UNLIMITED_SVG_MODEL_DIR = "D:\models\Unlimited-SVG"
 ```text
 Unlimited-SVG-Local/
 ├─ app_gui.py             Tkinter 桌面界面与批量任务
+├─ ui_theme.py            界面配色、字体与 ttk 样式（换肤只改这里）
+├─ ui_widgets.py          自绘控件：卡片、圆角按钮、分段选择、开关、滑块、预览舞台
 ├─ svg_engine.py          预处理、推理、回退、诊断与 SVG 抢救
 ├─ infer_svg.py           命令行入口
 ├─ fastpath/              CUDA Graph、MoE 与视觉加速实验
